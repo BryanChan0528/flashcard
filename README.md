@@ -155,6 +155,18 @@ while read -r slug; do qrencode -o "qr/$slug.png" -s 10 -m 2 "https://pyrahash.c
 
 Test each printed code with a phone camera before you hand it out.
 
+### Editing a card by its slug (Card Editor)
+
+Instead of editing a long row in **Employees**, use the form-style **Card Editor** tab:
+
+1. **Wallet › Open card editor** creates the tab and switches to it.
+2. Pick a slug in **B3** (dropdown). That person's details load into column B, one field per row. New columns such as WhatsApp or LinkedIn appear automatically.
+3. Edit the values, then tick **Save changes** (B4). Only the cells you changed are written back to Employees, so formulas in other cells are kept, and **Last Updated** is set. **Status** (B5) says what happened.
+4. To create a new card, type a new slug in B3, fill in at least **Employee ID** and **Full Name**, and tick **Save changes**.
+5. If the card already has a Wallet pass, use **Wallet › Save card and update its Wallet pass** to save and refresh the pass in one step. (Ticking the checkbox saves the sheet only, because a checkbox can't call Google Wallet.)
+
+The slug itself isn't edited in the Card Editor, because printed QR codes use it. To change a slug, edit it in Employees and reprint that QR code. Changing the slug in B3 before saving discards unsaved edits.
+
 ### 7. Generate the passes
 
 - [ ] Run **Wallet › Generate Wallet Links**. The first run also creates the pass class.

@@ -149,6 +149,9 @@ function onOpen() {
     .addItem('Generate Wallet Links', 'generateWalletLinks')
     .addItem('Update Wallet Passes', 'updateWalletPasses')
     .addSeparator()
+    .addItem('Open card editor', 'openCardEditor')
+    .addItem('Save card and update its Wallet pass', 'saveCardAndWallet')
+    .addSeparator()
     .addItem('Set up sheet tabs', 'setUpSheets')
     .addItem('Reset job progress', 'resetJobProgress')
     .addToUi();
@@ -197,6 +200,247 @@ function generateWalletLinks() {
 /** Menu: PATCH pass objects for rows that already have a Wallet Object ID. */
 function updateWalletPasses() {
   runWalletJob_('update');
+}
+
+/* =========================================================================
+ * 3b. CARD EDITOR TAB (edit one card by its slug, form-style)
+ * =========================================================================
+ * Layout of the "Card Editor" tab:
+ *   B3  Card Slug   dropdown of existing slugs (or type a new one)
+ *   B4  Save        checkbox: tick to write the values back to Employees
+ *   B5  Status      what happened last
+ *   A7:B            one row per Employees column: label | value
+ * Picking a slug loads that row; ticking Save writes only the cells that
+ * changed (so formulas in other cells of the row are left alone). The slug
+ * itself is the key and is not edited here, because printed QR codes use it.
+ */
+
+const SHEET_EDITOR = 'Card Editor';
+const ED = { SLUG: 'B3', SAVE: 'B4', STATUS: 'B5', FIRST_ROW: 7 };
+/** Columns the editor never writes (the key, and what the script manages). */
+const EDITOR_READ_ONLY = [COL.SLUG, COL.OBJECT_ID, COL.SAVE_LINK, COL.UPDATED];
+
+/** Menu: create or refresh the Card Editor tab and switch to it. */
+function openCardEditor() {
+  const sh = buildEditor_();
+  sh.activate();
+  if (clean_(sh.getRange(ED.SLUG).getValue())) loadCard_(sh);
+}
+
+/** Menu: save the card shown in the editor, then update its Wallet pass. */
+function saveCardAndWallet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(SHEET_EDITOR);
+  if (!sh) {
+    SpreadsheetApp.getUi().alert('Open the card editor first (Wallet > Open card editor).');
+    return;
+  }
+  try {
+    setStatus_(sh, saveCard_(sh, true));
+  } catch (err) {
+    setStatus_(sh, 'Error: ' + err.message);
+    SpreadsheetApp.getUi().alert('Could not save the card.\n\n' + err.message);
+  }
+}
+
+/**
+ * Simple trigger: runs on every manual edit in the spreadsheet, but only
+ * acts on the Card Editor's slug and Save cells. Saving here updates the
+ * sheet only; the Wallet pass is updated from the menu (it needs permission
+ * to call Google Wallet, which simple triggers do not have).
+ */
+function onEdit(e) {
+  if (!e || !e.range) return;
+  const sh = e.range.getSheet();
+  if (sh.getName() !== SHEET_EDITOR) return;
+  const a1 = e.range.getA1Notation();
+  if (a1 !== ED.SLUG && a1 !== ED.SAVE) return;
+  try {
+    if (a1 === ED.SLUG) loadCard_(sh);
+    if (a1 === ED.SAVE && String(e.value).toUpperCase() === 'TRUE') setStatus_(sh, saveCard_(sh, false));
+  } catch (err) {
+    setStatus_(sh, 'Error: ' + err.message);
+  } finally {
+    if (a1 === ED.SAVE) sh.getRange(ED.SAVE).setValue(false);
+  }
+}
+
+/** Creates the editor tab (or refreshes its header area) and returns it. */
+function buildEditor_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const { sheet, map } = getEmployeesSheet_();
+  let sh = ss.getSheetByName(SHEET_EDITOR);
+  if (!sh) sh = ss.insertSheet(SHEET_EDITOR);
+
+  sh.getRange('A1').setValue('Card editor').setFontWeight('bold').setFontSize(14);
+  sh.getRange('A2').setValue('Pick a card slug in B3, edit the values in column B, then tick Save. ' +
+    'Type a new slug to create a new card.').setFontColor('#5f6368');
+  sh.getRange('A3:A5').setValues([['Card Slug'], ['Save changes'], ['Status']]).setFontWeight('bold');
+
+  const slugCol = map[headerKey_(COL.SLUG)] + 1;
+  const rule = SpreadsheetApp.newDataValidation()
+    .requireValueInRange(sheet.getRange(2, slugCol, Math.max(sheet.getMaxRows() - 1, 1), 1), true)
+    .setAllowInvalid(true)
+    .setHelpText('Pick an existing card, or type a new slug (a-z, 0-9, hyphens) to create one.')
+    .build();
+  sh.getRange(ED.SLUG).setDataValidation(rule).setBackground('#e6fbff').setFontWeight('bold');
+  const save = sh.getRange(ED.SAVE);
+  if (!save.getDataValidation()) save.insertCheckboxes();
+  save.setValue(false);
+  sh.getRange(ED.STATUS).setFontColor('#5f6368');
+
+  sh.setColumnWidth(1, 200);
+  sh.setColumnWidth(2, 420);
+  sh.setFrozenRows(5);
+  return sh;
+}
+
+/** Employees headers the editor shows as editable fields, in sheet order. */
+function editorFields_(empSheet) {
+  const header = empSheet.getRange(1, 1, 1, Math.max(empSheet.getLastColumn(), 1)).getValues()[0];
+  const readOnly = EDITOR_READ_ONLY.map(headerKey_);
+  return header.map((h) => String(h).trim()).filter((h) => h && readOnly.indexOf(headerKey_(h)) === -1);
+}
+
+/** Loads the card for the slug in B3 into the field list (blank for a new slug). */
+function loadCard_(sh) {
+  const { sheet, map } = getEmployeesSheet_();
+  const raw = clean_(sh.getRange(ED.SLUG).getValue());
+  const slug = parseSlug_(raw);
+  const fields = editorFields_(sheet);
+  const values = sheet.getDataRange().getValues();
+  const r = slug ? findRowBySlug_(values, map, slug) : -1;
+
+  // Rewrite the whole field area so new sheet columns appear automatically.
+  const first = ED.FIRST_ROW;
+  const maxRows = sh.getMaxRows();
+  if (maxRows >= first) sh.getRange(first, 1, maxRows - first + 1, 2).clearContent().setBackground(null);
+  if (!fields.length) return;
+
+  const rows = fields.map((h) => {
+    const v = r === -1 ? '' : values[r - 1][map[headerKey_(h)]];
+    return [h, v instanceof Date ? v : (v === null || v === undefined ? '' : String(v))];
+  });
+  sh.getRange(first, 2, rows.length, 1).setNumberFormat('@');
+  sh.getRange(first, 1, rows.length, 2).setValues(rows);
+  sh.getRange(first, 1, rows.length, 1).setFontWeight('bold');
+
+  // Read-only info under the fields.
+  const info = first + rows.length + 1;
+  const updated = r === -1 ? '' : values[r - 1][map[headerKey_(COL.UPDATED)]];
+  const hasPass = r !== -1 && clean_(values[r - 1][map[headerKey_(COL.OBJECT_ID)]]) !== '';
+  sh.getRange(info, 1, 2, 2).setValues([
+    ['Last Updated (read only)', updated || ''],
+    ['Wallet pass (read only)', r === -1 ? '' : (hasPass ? 'Yes' : 'Not generated yet')],
+  ]);
+  sh.getRange(info, 1, 2, 2).setFontColor('#5f6368').setBackground('#f1f3f4');
+
+  if (!raw) setStatus_(sh, 'Pick a card slug in B3.');
+  else if (!slug) setStatus_(sh, '"' + raw + '" is not a valid slug. Use only a-z, 0-9 and hyphens.');
+  else if (r === -1) setStatus_(sh, 'New card "' + slug + '": fill in at least Employee ID and Full Name, then tick Save.');
+  else setStatus_(sh, 'Loaded "' + slug + '" from Employees row ' + r + '.');
+}
+
+/**
+ * Writes the editor values back to Employees. Updates only changed cells of
+ * an existing row, or appends a new row for a new slug. Returns a status
+ * message. With updateWallet, also PATCHes that card's Wallet pass.
+ */
+function saveCard_(sh, updateWallet) {
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(10000)) throw new Error('Another save is running. Try again in a moment.');
+  try {
+    const { sheet, map } = getEmployeesSheet_();
+    const raw = clean_(sh.getRange(ED.SLUG).getValue());
+    const slug = parseSlug_(raw);
+    if (!slug) throw new Error('Pick or type a valid card slug in B3 (a-z, 0-9 and hyphens only).');
+
+    // Read label | value pairs from the editor.
+    const first = ED.FIRST_ROW;
+    const lastRow = sh.getLastRow();
+    const pairs = lastRow >= first ? sh.getRange(first, 1, lastRow - first + 1, 2).getValues() : [];
+    const editable = editorFields_(sheet).map(headerKey_);
+    const edits = {};
+    pairs.forEach((pair) => {
+      const key = headerKey_(pair[0]);
+      if (key && editable.indexOf(key) !== -1 && map[key] !== undefined) edits[key] = clean_(pair[1]);
+    });
+
+    const values = sheet.getDataRange().getValues();
+    let r = findRowBySlug_(values, map, slug);
+    let changed = 0;
+
+    if (r === -1) {
+      if (!edits[headerKey_(COL.ID)]) throw new Error('A new card needs an Employee ID.');
+      if (!edits[headerKey_(COL.NAME)]) throw new Error('A new card needs a Full Name.');
+      const width = sheet.getLastColumn();
+      const row = new Array(width).fill('');
+      row[map[headerKey_(COL.SLUG)]] = slug;
+      Object.keys(edits).forEach((k) => { row[map[k]] = edits[k]; });
+      row[map[headerKey_(COL.UPDATED)]] = new Date();
+      r = sheet.getLastRow() + 1;
+      if (r > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 1);
+      const target = sheet.getRange(r, 1, 1, width);
+      target.setNumberFormat('@');
+      sheet.getRange(r, map[headerKey_(COL.UPDATED)] + 1).setNumberFormat('yyyy-mm-dd hh:mm');
+      target.setValues([row]);
+      changed = Object.keys(edits).filter((k) => edits[k] !== '').length;
+    } else {
+      const current = values[r - 1];
+      Object.keys(edits).forEach((k) => {
+        const col = map[k];
+        const old = current[col] instanceof Date ? current[col] : clean_(current[col]);
+        if (old instanceof Date || String(old) !== edits[k]) {
+          if (old instanceof Date && edits[k] === '') return;
+          const cell = sheet.getRange(r, col + 1);
+          if (edits[k].charAt(0) === '+' || /^0\d/.test(edits[k])) cell.setNumberFormat('@');
+          cell.setValue(edits[k]);
+          changed++;
+        }
+      });
+      if (changed) setCell_(sheet, map, r, COL.UPDATED, new Date());
+    }
+
+    let msg = (values.length < r ? 'Created' : 'Saved') + ' "' + slug + '" (Employees row ' + r + ', ' +
+      changed + ' field' + (changed === 1 ? '' : 's') + ' changed) at ' +
+      Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'HH:mm') + '.';
+
+    if (updateWallet) {
+      SpreadsheetApp.flush();
+      const fresh = sheet.getDataRange().getValues();
+      const emp = rowToEmployee_(fresh[r - 1], map);
+      if (!emp.objectId) {
+        msg += ' No Wallet pass yet: run Wallet > Generate Wallet Links.';
+      } else {
+        const result = updateRow_(getWalletConfig_(), sheet, map, r, emp, findDuplicateSlugs_(fresh, map));
+        msg += result === 'done' ? ' Wallet pass updated.' : ' Wallet pass skipped.';
+        log_('Card editor', r, emp.employeeId, 'OK', 'Saved and updated Wallet pass');
+      }
+    } else {
+      const hasPass = clean_(sheet.getRange(r, map[headerKey_(COL.OBJECT_ID)] + 1).getValue()) !== '';
+      if (hasPass && changed) msg += ' To update the Wallet pass, use Wallet > Save card and update its Wallet pass.';
+    }
+
+    // Reload so the editor shows exactly what is in the sheet now.
+    SpreadsheetApp.flush();
+    loadCard_(sh);
+    return msg;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** 1-based sheet row for a slug, or -1. */
+function findRowBySlug_(values, map, slug) {
+  const col = map[headerKey_(COL.SLUG)];
+  for (let i = 1; i < values.length; i++) {
+    if (parseSlug_(values[i][col]) === slug) return i + 1;
+  }
+  return -1;
+}
+
+function setStatus_(sh, msg) {
+  sh.getRange(ED.STATUS).setValue(msg);
 }
 
 /* =========================================================================
