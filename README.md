@@ -55,6 +55,7 @@ Google Wallet API: genericClass (once), then genericObject POST (insert) / PATCH
   - **Photo URL** must be a public `https://` image URL. Google's servers fetch it for the pass.
 
   - **WhatsApp** (optional column, added by **Set up sheet tabs**): a WhatsApp number such as `012-345 6789` or `+60 12-345 6789`, or `same` (any text without digits) to use the Phone number. Any header containing "WhatsApp" works, such as "WhatsApp Number". When filled, the card shows a **Chat on WhatsApp** button that opens a chat with a pre-filled greeting, and the Wallet pass gets a WhatsApp link. Leave it empty to hide WhatsApp.
+  - **LinkedIn, Instagram, Facebook, TikTok, X, YouTube** (optional columns, added by **Set up sheet tabs**): a full profile link or just a username, such as `@pyrahash`. Each filled one shows as a small round icon on the front of the card (so the page doesn't get longer), is saved in the contact file, and is added to the Wallet pass. Links must be on that platform's own website; anything else is ignored. Headers may have extra words ("LinkedIn URL"); for X, use "X" or "Twitter".
 > Alternative: use `clasp push` from this folder. `.claspignore` limits the push to the three project files.
 
 ### 2. Google Cloud project and service account

@@ -42,7 +42,19 @@ const HEADERS = [
 ];
 /** Optional columns: used when present, never required. Add them to the
  *  right of Last Updated (Wallet > Set up sheet tabs does this for you). */
-const OPTIONAL_HEADERS = [COL.WHATSAPP];
+/** Social media profiles shown as icons on the card. Each sheet column takes
+ *  a full profile link or just a username/handle. `hosts` limits links to the
+ *  platform's own website, so a cell can never point visitors elsewhere. */
+const SOCIALS = [
+  { type: 'linkedin', label: 'LinkedIn', header: 'LinkedIn', hosts: ['linkedin.com'], profile: (h) => 'https://www.linkedin.com/in/' + h },
+  { type: 'instagram', label: 'Instagram', header: 'Instagram', hosts: ['instagram.com'], profile: (h) => 'https://www.instagram.com/' + h },
+  { type: 'facebook', label: 'Facebook', header: 'Facebook', hosts: ['facebook.com', 'fb.com'], profile: (h) => 'https://www.facebook.com/' + h },
+  { type: 'tiktok', label: 'TikTok', header: 'TikTok', hosts: ['tiktok.com'], profile: (h) => 'https://www.tiktok.com/@' + h },
+  { type: 'x', label: 'X', header: 'X', hosts: ['x.com', 'twitter.com'], profile: (h) => 'https://x.com/' + h },
+  { type: 'youtube', label: 'YouTube', header: 'YouTube', hosts: ['youtube.com', 'youtu.be'], profile: (h) => 'https://www.youtube.com/@' + h },
+];
+
+const OPTIONAL_HEADERS = [COL.WHATSAPP].concat(SOCIALS.map((s) => s.header));
 const LOG_HEADERS = ['Timestamp', 'Action', 'Row', 'Employee ID', 'Status', 'Message'];
 
 /** Google Wallet / OAuth endpoints (from the Google Wallet REST reference). */
@@ -267,6 +279,7 @@ function buildCardData_(emp, cfg) {
     d.websiteLabel = website.replace(/^https?:\/\//i, '').replace(/\/$/, '');
     d.whatsappHref = whatsAppHref_(emp, cfg, true);
     d.whatsapp = d.whatsappHref ? whatsAppNumber_(emp) : '';
+    d.socials = emp.socials.map((x) => ({ type: x.type, label: x.label, url: x.url }));
     d.vcard = buildVCard_(emp, cfg.companyName);
     d.vcardFilename = emp.slug + '.vcf';
     d.vcardFallbackUrl = appUrl ? appUrl + '?card=' + encodeURIComponent(emp.slug) + '&format=vcf' : '';
@@ -320,6 +333,7 @@ function buildVCard_(emp, companyName) {
   if (isEmail_(emp.email)) lines.push('EMAIL;TYPE=INTERNET,WORK:' + esc(emp.email));
   const site = safeWebUrl_(emp.website);
   if (site) lines.push('URL:' + esc(site));
+  (emp.socials || []).forEach((x) => lines.push('X-SOCIALPROFILE;TYPE=' + x.type + ':' + esc(x.url)));
   lines.push('END:VCARD');
   return lines.join('\r\n') + '\r\n';
 }
@@ -369,6 +383,7 @@ function rowToEmployee_(row, map) {
     website: get(COL.WEBSITE),
     photoUrl: get(COL.PHOTO),
     whatsapp: whatsAppCell_(row, map),
+    socials: readSocials_(row, map),
     objectId: get(COL.OBJECT_ID),
     saveLink: get(COL.SAVE_LINK),
   };
@@ -629,6 +644,7 @@ function buildGenericObject_(cfg, emp, objectId) {
   if (email) obj.linksModuleData.uris.push({ id: 'email', uri: 'mailto:' + email, description: 'Email' });
   const wa = whatsAppHref_(emp, cfg, false);
   if (wa) obj.linksModuleData.uris.push({ id: 'whatsapp', uri: wa, description: 'Chat on WhatsApp' });
+  (emp.socials || []).forEach((x) => obj.linksModuleData.uris.push({ id: x.type, uri: x.url, description: x.label }));
   if (website) obj.linksModuleData.uris.push({ id: 'website', uri: website, description: 'Website' });
   obj.linksModuleData.uris.push({ id: 'card', uri: cardUrl, description: 'Digital name card' });
 
@@ -855,6 +871,46 @@ function whatsAppHref_(emp, cfg, withMessage) {
  * The WhatsApp cell. Any header containing "whatsapp" counts, so
  * "WhatsApp", "WhatsApp Number" and "Whatsapp No." all work.
  */
+/**
+ * Reads the social media columns for one row. A column matches when its
+ * header contains the platform name ("LinkedIn", "LinkedIn URL"); for X the
+ * header must be "X" or contain "Twitter". Returns [{type, label, url}] in
+ * SOCIALS order, skipping empty or invalid cells.
+ */
+function readSocials_(row, map) {
+  const keys = Object.keys(map);
+  const out = [];
+  SOCIALS.forEach((p) => {
+    const key = keys.find((k) => (p.type === 'x'
+      ? (k === 'x' || /^x\b/.test(k) || k.indexOf('twitter') !== -1)
+      : k.indexOf(p.type) !== -1));
+    if (key === undefined) return;
+    const url = socialUrl_(p, clean_(row[map[key]]));
+    if (url) out.push({ type: p.type, label: p.label, url: url });
+  });
+  return out;
+}
+
+/**
+ * A profile link for one platform, or '' if the cell is empty or invalid.
+ * Accepts a full link on the platform's own domain, or a username such as
+ * "@pyrahash" or "jane-doe".
+ */
+function socialUrl_(platform, raw) {
+  if (!raw) return '';
+  const looksLikeLink = /[./]/.test(raw.replace(/^@/, '')) && /[a-z]\.[a-z]/i.test(raw);
+  if (looksLikeLink) {
+    const url = safeWebUrl_(raw).replace(/^http:/i, 'https:');
+    const m = url.match(/^https:\/\/([^/?#]+)/i);
+    if (!m) return '';
+    const host = m[1].toLowerCase().replace(/^www\.|^m\./, '');
+    const ok = platform.hosts.some((h) => host === h || host.endsWith('.' + h));
+    return ok ? url : '';
+  }
+  const handle = raw.replace(/^@/, '');
+  return /^[A-Za-z0-9._-]{1,100}$/.test(handle) ? platform.profile(handle) : '';
+}
+
 function whatsAppCell_(row, map) {
   const key = Object.keys(map).find((k) => k.indexOf('whatsapp') !== -1);
   return key === undefined ? '' : clean_(row[map[key]]);
